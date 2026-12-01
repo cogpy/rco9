@@ -19,7 +19,9 @@ FEATURES
   - Roles (system prompts) with built-in shell and code roles
   - Session persistence for multi-turn conversations
   - File inclusion for context
-  - No external C library dependencies (uses curl subprocess for HTTP)
+  - No external C library dependencies (uses curl subprocess for HTTP;
+    the request goes to curl on its stdin, so keys and prompts never
+    appear in ps(1) and long sessions are not limited by argv size)
 
 BUILD
 
@@ -41,6 +43,7 @@ QUICK START
   airc "explain rc shell lists"
 
   # Shell assistant - generates rc commands
+  # (run with $AIRC_SHELL if set, else rc from PATH)
   airc -e "find all .c files larger than 10k"
 
   # Code generation
