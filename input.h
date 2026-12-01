@@ -31,5 +31,8 @@ extern void nextline(void);
 /* close all file descriptors on the stack */
 extern void closefds(void);
 
+/* is this file descriptor in use by the input stack? */
+extern bool input_hasfd(int);
+
 /* the last character read */
 extern int lastchar;

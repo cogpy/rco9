@@ -16,6 +16,8 @@
 
 #include "airc.h"
 
+static int failed;	/* exit status: a request went wrong */
+
 static void
 usage(void)
 {
@@ -39,6 +41,7 @@ usage(void)
 		"  ANTHROPIC_API_KEY   Anthropic API key\n"
 		"  AIRC_LOCAL_URL      local LLM endpoint (Ollama, etc.)\n"
 		"  AIRC_MODEL          default model override\n"
+		"  AIRC_SHELL          shell for -e commands (default: rc)\n"
 		"\n"
 		"config: ~/.airc/config, ~/.airc/keys\n"
 		"roles: ~/.airc/roles/<name>\n"
@@ -113,16 +116,21 @@ cmdmode(Config *cfg, Provider *p, char *text, char *sysprompt,
 	convadd(conv, "user", bufstr(&input));
 	buffree(&input);
 
-	if(cfg->stream)
-		aistream(p, conv, cfg, printchunk, NULL);
-	else{
+	if(cfg->stream){
+		if(aistream(p, conv, cfg, printchunk, NULL) < 0)
+			failed = 1;
+	}else{
 		Buf resp;
 		bufinit(&resp);
 		if(aicomplete(p, conv, cfg, &resp) == 0)
 			fputs(bufstr(&resp), stdout);
+		else
+			failed = 1;
 		buffree(&resp);
 	}
 	fputs("\n", stdout);
+	if(failed)
+		warn("request failed");
 
 	convfree(conv);
 }
@@ -144,6 +152,7 @@ shellmode(Config *cfg, Provider *p, char *text)
 
 	/* generate the command (streaming to show progress) */
 	if(aistream(p, conv, cfg, printchunk, NULL) < 0){
+		failed = 1;
 		warn("command generation failed");
 		free(prompt);
 		convfree(conv);
@@ -347,5 +356,5 @@ main(int argc, char *argv[])
 	rolefree(role);
 	sessionfree(sess);
 	configfree(cfg);
-	return 0;
+	return failed;
 }

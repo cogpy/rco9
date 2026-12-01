@@ -53,7 +53,8 @@ lex.o parse.o: parse.c
 .y.c:
 	@echo "GEN $@"
 	$(YACC) -b $* -d $<
-	mv $*.tab.c $*.c
+	sed 's/$*\.tab\.h/$*.h/' $*.tab.c >$*.c
+	rm -f $*.tab.c
 	mv $*.tab.h $*.h
 
 builtins.o fn.o hash.o sigmsgs.o signal.o status.o: sigmsgs.c

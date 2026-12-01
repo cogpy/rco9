@@ -25,6 +25,9 @@
 
 #if RC_DIST
 #include "dist.h"
+#define rc_chdir ns_chdir	/* cd walks the shell's namespace */
+#else
+#define rc_chdir chdir
 #endif
 
 static void b_break(char **), b_cd(char **), b_continue(char **), b_eval(char **), b_flag(char **),
@@ -152,7 +155,7 @@ static void b_cd(char **av) {
 	return;
     }
     if (isabsolute(*av) || streq(*av, ".") || streq(*av, "..")) { /* absolute pathname? */
-	if (chdir(*av) < 0) {
+	if (rc_chdir(*av) < 0) {
 	    set(FALSE);
 	    uerror(*av);
 	} else
@@ -177,7 +180,7 @@ static void b_cd(char **av) {
 		pathlen = 0;
 		path = *av;
 	    }
-	    if (chdir(path) >= 0) {
+	    if (rc_chdir(path) >= 0) {
 		set(TRUE);
 		if (interactive && *s->w != '\0' && !streq(s->w, "."))
 		    fprint(1, "%s\n", path);

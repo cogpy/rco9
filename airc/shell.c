@@ -52,7 +52,7 @@ shellprompt(void)
 		"- Fd redirect: cmd >[2] file  cmd >[2=1]\n"
 		"- Here doc: cmd << 'EOF'\\ntext\\nEOF\n"
 		"- If: if(test) cmd  or  if(test){block}\n"
-		"- If/else: if(test) cmd; if not cmd\n"
+		"- If/else: if(test){cmd} else {cmd}  (else must follow } on the same line; there is no 'if not')\n"
 		"- For: for(i in list) cmd\n"
 		"- While: while(test) cmd\n"
 		"- Switch: switch(val){case pat; cmd}\n"
@@ -67,9 +67,10 @@ shellprompt(void)
 }
 
 /*
- * Execute a command using rc shell.
- * Tries ./rc first (from this repo), then rc in PATH,
- * then falls back to /bin/sh.
+ * Execute a command using rc shell: $AIRC_SHELL if set, else
+ * rc from PATH, else /usr/local/bin/rc, else /bin/sh.
+ * Never ./rc: that would run whatever file named rc happens
+ * to be in the current directory.
  * Returns the exit status.
  */
 int
@@ -79,12 +80,8 @@ shellexec(char *cmd)
 	pid_t pid;
 	char *shell;
 
-	/* try to find rc */
-	if(access("./rc", X_OK) == 0)
-		shell = "./rc";
-	else if(access("/usr/local/bin/rc", X_OK) == 0)
-		shell = "/usr/local/bin/rc";
-	else
+	shell = getenv("AIRC_SHELL");
+	if(shell == NULL || *shell == '\0')
 		shell = "rc";
 
 	pid = fork();
@@ -95,7 +92,9 @@ shellexec(char *cmd)
 
 	if(pid == 0){
 		execlp(shell, shell, "-c", cmd, (char*)NULL);
+		execl("/usr/local/bin/rc", "rc", "-c", cmd, (char*)NULL);
 		/* fallback to sh if rc not found */
+		fprintf(stderr, "airc: rc not found, running with sh\n");
 		execlp("sh", "sh", "-c", cmd, (char*)NULL);
 		_exit(127);
 	}

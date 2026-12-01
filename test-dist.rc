@@ -1,10 +1,19 @@
 # test-dist.rc: test suite for Plan 9 distributed OS commands
 #
-# Run with: ./rc -p <test-dist.rc
+# Run with: ./rc -p <test-dist.rc   (or: make testdist)
 #
-# These tests verify the bind, ns, srv, rfork, and addns builtins.
-# Network-dependent tests (cpu, import, mount) are skipped by default
-# unless $dist_test_remote is set.
+# Covers bind, unmount, ns, srv, rfork, addns, and the argument
+# handling of cpu, import and mount. Remote tests (cpu, import) run
+# only when $dist_test_remote names an ssh host; mount tests that
+# need root or FUSE are not run.
+#
+# Remember: rc runs a builtin that has a redirection in a subshell,
+# so state-changing commands below are run without redirections.
+
+nl = '
+'
+failed = 0
+npass = 0
 
 fn fail {
 	echo 'FAIL:' $*
@@ -13,361 +22,521 @@ fn fail {
 
 fn pass {
 	echo 'PASS:' $*
+	npass = `{expr $npass + 1}
 }
 
-fn check {
-	if ($1) {
-		pass $*(2-)
+# check the status of the previous command
+fn expect_ok {
+	if (~ $status 0) {
+		pass $*
+	} else {
+		fail $* '(status' $status^')'
 	}
-	if not {
-		fail $*(2-)
+}
+
+fn expect_fail {
+	if (~ $status 0) {
+		fail $* '(should have failed)'
+	} else {
+		pass $*
 	}
+}
+
+# expect_eq description got expected (exact string comparison)
+fn expect_eq {
+	if (!~ $#* 3) {
+		fail $1 '-- got' $#* 'arguments (empty output?)'
+	} else if (test x^$2 '=' x^$3) {
+		pass $1
+	} else {
+		fail $1 '-- got' $2 'expected' $3
+	}
+}
+
+rc = $0
+
+tmp = /tmp/rc-dist-test.$pid
+rm -rf $tmp
+mkdir -p $tmp/from $tmp/to $tmp/union1 $tmp/union2 $tmp/bin
+srvdir = $tmp/srv
+cpu = ()
+
+# canonical form of $tmp (on macOS /tmp is a symlink to /private/tmp)
+ctmp = `{cd $tmp && pwd -P}
+
+# remove $ctmp prefixes, for readable comparisons
+fn strip {
+	sed 's,'^$ctmp^'/,,g'
 }
 
 echo '=== Plan 9 Distributed OS Commands Test Suite ==='
 echo ''
-failed = 0
 
-# ---- bind tests ----
+# ---- bind ----
 
 echo '--- bind ---'
 
-# setup test directories
-mkdir -p /tmp/rc-dist-test/from /tmp/rc-dist-test/to /tmp/rc-dist-test/union1 /tmp/rc-dist-test/union2
+echo 'hello' >$tmp/from/testfile
 
-echo 'hello' >/tmp/rc-dist-test/from/testfile
+bind $tmp/from $tmp/to
+expect_ok 'bind basic'
 
-# test basic bind
-bind /tmp/rc-dist-test/from /tmp/rc-dist-test/to
-if (~ $status 0) {
-	pass 'bind basic'
-}
-if not {
-	fail 'bind basic'
-}
-
-# test bind with -c (create mount point)
-bind -c /tmp/rc-dist-test/from /tmp/rc-dist-test/newdir
-if (~ $status 0) {
-	pass 'bind -c create'
-}
-if not {
-	fail 'bind -c create'
+bind -c $tmp/from $tmp/newdir
+expect_ok 'bind -c create'
+if (test -d $tmp/newdir) {
+	pass 'bind -c made the mount point'
+} else {
+	fail 'bind -c made the mount point'
 }
 
-# test bind -b (before/priority)
-bind -b /tmp/rc-dist-test/union1 /tmp/rc-dist-test/to
-if (~ $status 0) {
-	pass 'bind -b before'
-}
-if not {
-	fail 'bind -b before'
-}
+bind -b $tmp/union1 $tmp/to
+expect_ok 'bind -b before'
 
-# test bind -a (after/fallback)
-bind -a /tmp/rc-dist-test/union2 /tmp/rc-dist-test/to
-if (~ $status 0) {
-	pass 'bind -a after'
-}
-if not {
-	fail 'bind -a after'
-}
+bind -a $tmp/union2 $tmp/to/
+expect_ok 'bind -a after (trailing slash)'
 
-# test bind with missing args
 bind >[2]/dev/null
-if (~ $status 0) {
-	fail 'bind no args should fail'
-}
-if not {
-	pass 'bind no args fails correctly'
-}
+expect_fail 'bind no args fails'
 
-# test bind with nonexistent source
-bind /tmp/rc-dist-test/nonexistent /tmp/rc-dist-test/to >[2]/dev/null
-if (~ $status 0) {
-	fail 'bind nonexistent should fail'
-}
-if not {
-	pass 'bind nonexistent fails correctly'
-}
+bind $tmp/nonexistent $tmp/to >[2]/dev/null
+expect_fail 'bind nonexistent source fails'
 
-# test bind unknown flag
-bind -z /tmp/rc-dist-test/from /tmp/rc-dist-test/to >[2]/dev/null
-if (~ $status 0) {
-	fail 'bind unknown flag should fail'
-}
-if not {
-	pass 'bind unknown flag fails correctly'
-}
+bind $tmp/from $tmp/nonexistent >[2]/dev/null
+expect_fail 'bind nonexistent mount point fails'
+
+bind -z $tmp/from $tmp/to >[2]/dev/null
+expect_fail 'bind unknown flag fails'
+
+bind $tmp/from $tmp/to $tmp/union1 >[2]/dev/null
+expect_fail 'bind too many args fails'
 
 echo ''
 
-# ---- ns tests ----
+# ---- ns ----
 
 echo '--- ns ---'
 
-# ns should show our bindings
-ns >/tmp/rc-dist-test/ns_output
-if (~ $status 0) {
-	pass 'ns basic'
+ns >$tmp/ns_output
+expect_ok 'ns basic'
+
+expect_eq 'ns shows the union in order' `` '' {strip <$tmp/ns_output | grep '	to	'} \
+	'union1	to	(before)
+from	to	(replace)
+union2	to	(after)
+'
+
+ns -r >$tmp/ns_recreate
+expect_ok 'ns -r recreatable'
+
+# replaying ns -r into an empty namespace gives the same namespace
+@{
+	rfork N
+	. $tmp/ns_recreate
+	ns >$tmp/ns_replayed
 }
-if not {
-	fail 'ns basic'
+if (cmp -s $tmp/ns_output $tmp/ns_replayed) {
+	pass 'ns -r round trip'
+} else {
+	fail 'ns -r round trip'
 }
 
-# ns -r should produce recreatable output
-ns -r >/tmp/rc-dist-test/ns_recreate
-if (~ $status 0) {
-	pass 'ns -r recreatable'
-}
-if not {
-	fail 'ns -r recreatable'
-}
-
-# ns unknown flag
 ns -z >[2]/dev/null
-if (~ $status 0) {
-	fail 'ns unknown flag should fail'
-}
-if not {
-	pass 'ns unknown flag fails correctly'
-}
+expect_fail 'ns unknown flag fails'
+
+ns extra >[2]/dev/null
+expect_fail 'ns extra argument fails'
 
 echo ''
 
-# ---- unmount tests ----
+# ---- unmount ----
 
 echo '--- unmount ---'
 
-# unmount a binding we made earlier
-unmount /tmp/rc-dist-test/to
-if (~ $status 0) {
-	pass 'unmount basic'
-}
-if not {
-	# may fail if no actual mount exists, just bind table entry
-	pass 'unmount basic (bind table only)'
+# one member of the union, mount point spelled differently
+unmount $tmp/union1 $tmp/./to/
+expect_ok 'unmount one binding'
+expect_eq 'unmount left the rest of the union' `` '' {ns | strip | grep '	to	'} \
+	'from	to	(replace)
+union2	to	(after)
+'
+
+unmount $tmp/to
+expect_ok 'unmount whole union'
+if (ns | grep -q '	'^$ctmp^'/to	') {
+	fail 'unmount whole union removed it'
+} else {
+	pass 'unmount whole union removed it'
 }
 
-# unmount no args
+unmount $tmp/union1 $tmp/to >[2]/dev/null
+expect_fail 'unmount unknown binding fails'
+
 unmount >[2]/dev/null
-if (~ $status 0) {
-	fail 'unmount no args should fail'
-}
-if not {
-	pass 'unmount no args fails correctly'
-}
+expect_fail 'unmount no args fails'
+
+unmount $tmp/newdir
+expect_ok 'unmount bind -c entry'
 
 echo ''
 
-# ---- srv tests ----
+# ---- srv ----
 
 echo '--- srv ---'
 
-# list services (empty)
-srv >/tmp/rc-dist-test/srv_output
-if (~ $status 0) {
-	pass 'srv list empty'
+srv >$tmp/srv_output
+expect_ok 'srv list empty'
+expect_eq 'srv list empty says so' `` '' {sed 1q $tmp/srv_output} '# no services (srv dir: '^$srvdir^')'^$nl
+
+# a block-buffered service: its output appears when it is withdrawn
+srv up tr a-z A-Z >$tmp/up.out
+expect_ok 'srv create'
+if (test -p $srvdir/up) {
+	pass 'srv create made a fifo'
+} else {
+	fail 'srv create made a fifo'
 }
-if not {
-	fail 'srv list empty'
+uppid = `{cat $srvdir/.up.pid}
+
+srv >$tmp/srv_list
+expect_ok 'srv list after create'
+if (grep -q '^up	' $tmp/srv_list) {
+	pass 'srv list shows the service'
+} else {
+	fail 'srv list shows the service'
 }
 
-# create a service
-srv testecho cat >[2]/dev/null
-if (~ $status 0) {
-	pass 'srv create'
+echo hello >$srvdir/up
+echo world >$srvdir/up
+expect_ok 'srv write to service'
+
+srv up >$tmp/srv_connect
+expect_ok 'srv connect'
+expect_eq 'srv connect prints the path' `` '' {cat $tmp/srv_connect} $srvdir/up^$nl
+
+srv -r up
+expect_ok 'srv remove'
+expect_eq 'srv service saw end of file and flushed' `` '' {cat $tmp/up.out} 'HELLO
+WORLD
+'
+if (test -e $srvdir/up || test -e $srvdir/.up.pid) {
+	fail 'srv remove cleaned up'
+} else {
+	pass 'srv remove cleaned up'
 }
-if not {
-	fail 'srv create'
+# gone, or a zombie (some containers' init never reaps orphans)
+st = `{ps -o stat= -p $uppid}
+if (~ $#st 0 || ~ $st Z*) {
+	pass 'srv remove stopped the service'
+} else {
+	fail 'srv remove stopped the service (state' $st^')'
 }
 
-# list services (should show testecho)
-srv >/tmp/rc-dist-test/srv_list
-if (~ $status 0) {
-	pass 'srv list after create'
+# an rc function can be a service
+fn shout {
+	sed 's/$/!/'
 }
-if not {
-	fail 'srv list after create'
+srv sh shout >$tmp/sh.out
+echo hey >$srvdir/sh
+srv -r sh
+expect_eq 'srv function as service' `` '' {cat $tmp/sh.out} 'hey!
+'
+
+# a service that ends by itself withdraws its fifo
+srv once true
+for (i in 1 2 3 4 5 6 7 8 9 10)
+	if (test -e $srvdir/once) sleep 0.1
+if (test -e $srvdir/once) {
+	fail 'srv finished service withdrawn'
+} else {
+	pass 'srv finished service withdrawn'
 }
 
-# connect to service
-srv testecho >/tmp/rc-dist-test/srv_connect
-if (~ $status 0) {
-	pass 'srv connect'
-}
-if not {
-	fail 'srv connect'
-}
-
-# remove service
-srv -r testecho
-if (~ $status 0) {
-	pass 'srv remove'
-}
-if not {
-	fail 'srv remove'
-}
-
-# remove nonexistent service
 srv -r nonexistent >[2]/dev/null
-if (~ $status 0) {
-	fail 'srv remove nonexistent should fail'
+expect_fail 'srv remove nonexistent fails'
+
+srv bad nonexistent-command-xyz >[2]/dev/null
+expect_fail 'srv unknown command fails'
+if (test -e $srvdir/bad) {
+	fail 'srv unknown command left no fifo'
+} else {
+	pass 'srv unknown command left no fifo'
 }
-if not {
-	pass 'srv remove nonexistent fails correctly'
+
+touch $tmp/victim
+srv -r ../victim >[2]/dev/null
+expect_fail 'srv rejects ../name'
+if (test -e $tmp/victim) {
+	pass 'srv -r cannot delete outside srvdir'
+} else {
+	fail 'srv -r cannot delete outside srvdir'
 }
+
+srv .hidden cat >[2]/dev/null
+expect_fail 'srv rejects .name'
+
+srv a/b cat >[2]/dev/null
+expect_fail 'srv rejects a/b'
+
+srv -z >[2]/dev/null
+expect_fail 'srv unknown flag fails'
 
 echo ''
 
-# ---- rfork tests ----
+# ---- rfork ----
 
 echo '--- rfork ---'
 
-# rfork with new process group
-rfork s
-if (~ $status 0) {
-	pass 'rfork s (new pgroup)'
-}
-if not {
-	fail 'rfork s (new pgroup)'
-}
+# run each in a subshell so the test shell itself is unchanged
+@{ rfork s }
+expect_ok 'rfork s (new process group)'
 
-# rfork with new fd group
-rfork f
-if (~ $status 0) {
-	pass 'rfork f (new fd group)'
-}
-if not {
-	fail 'rfork f (new fd group)'
-}
+@{ rfork f }
+expect_ok 'rfork f (copy fd table)'
 
-# rfork unknown flag
+@{ rfork e }
+expect_ok 'rfork e (copy environment)'
+
+@{ rfork n }
+expect_ok 'rfork n (copy namespace)'
+
+@{ rfork }
+expect_ok 'rfork (default ens)'
+
 rfork z >[2]/dev/null
-if (~ $status 0) {
-	fail 'rfork unknown flag should fail'
+expect_fail 'rfork unknown flag fails'
+
+rfork eE >[2]/dev/null
+expect_fail 'rfork conflicting flags fail'
+
+rfork e s >[2]/dev/null
+expect_fail 'rfork two arguments fail'
+
+# F closes stray descriptors but not the script rc is reading
+echo 'rfork F
+echo still-reading
+for (i in 1 2) echo line $i' >$tmp/rforkF.rc
+expect_eq 'rfork F keeps the script open' `` '' {$rc $tmp/rforkF.rc >[2=1]} 'still-reading
+line 1
+line 2
+'
+
+@{
+	exec 7>$tmp/fd7
+	rfork F
+	echo x >[1=7]
+} >[2]/dev/null
+expect_fail 'rfork F closes other descriptors'
+
+# E: children get a clean environment, the shell keeps its variables
+x = `{
+	@{
+		DISTVAR = kept
+		fn distfn { echo hi }
+		rfork E
+		echo shell:$DISTVAR
+		env | grep -c -e '^DISTVAR=' -e '^fn_distfn='
+		NEWVAR = new
+		env | grep -c '^NEWVAR='
+		env | grep -c '^PATH='
+	}
 }
-if not {
-	pass 'rfork unknown flag fails correctly'
+expect_eq 'rfork E environment' $^x 'shell:kept 0 1 1'
+
+# N: clean namespace
+x = `{
+	@{
+		bind $tmp/from $tmp/to
+		rfork N
+		ns -r | wc -l
+	}
 }
+expect_eq 'rfork N empties the bind table' $^x 0
+
+# m: no more mounts, but bind still works (as in Plan 9)
+@{
+	rfork m
+	mount host:/x $tmp/to >[2]/dev/null
+} >[2]/dev/null
+expect_fail 'rfork m forbids mount'
+@{
+	rfork m
+	import host /x $tmp/to
+} >[2]/dev/null
+expect_fail 'rfork m forbids import'
+@{
+	rfork m
+	bind $tmp/from $tmp/to
+}
+expect_ok 'rfork m allows bind'
 
 echo ''
 
-# ---- addns tests ----
+# ---- addns ----
 
 echo '--- addns ---'
 
-# addns (union append)
-addns /tmp/rc-dist-test/from /tmp/rc-dist-test/to
-if (~ $status 0) {
-	pass 'addns basic'
-}
-if not {
-	fail 'addns basic'
-}
+addns $tmp/from $tmp/to
+expect_ok 'addns basic'
+expect_eq 'addns is a union append' `` '' {ns | strip | grep '	to	'} 'from	to	(after)
+'
+unmount $tmp/to
 
-# addns no args
 addns >[2]/dev/null
-if (~ $status 0) {
-	fail 'addns no args should fail'
-}
-if not {
-	pass 'addns no args fails correctly'
-}
+expect_fail 'addns no args fails'
+
+addns $tmp/from $tmp/to $tmp/union1 >[2]/dev/null
+expect_fail 'addns too many args fails'
 
 echo ''
 
-# ---- cpu tests (skipped unless $dist_test_remote is set) ----
+# ---- resolution: cd and commands walk the namespace ----
+
+echo '--- resolution ---'
+
+r = $tmp/r
+cr = $ctmp/r
+mkdir -p $r/a/sub $r/b $r/c/onlyc $r/mp $r/bin1 $r/bin2
+for (b in bin1 bin2) {
+	echo '#!/bin/sh
+echo '^$b >$r/$b/prog
+}
+echo '#!/bin/sh
+echo only1' >$r/bin1/only1
+echo '#!/bin/sh
+echo only2' >$r/bin2/only2
+chmod +x $r/bin1/* $r/bin2/*
+ln -s $r/a/sub $r/link
+
+# expect_pwd description cmds...: run in a subshell, compare pwd -P
+fn expect_pwd {
+	x = `{@{ eval $3; pwd -P }}
+	expect_eq $1 $^x $2
+}
+
+expect_pwd 'cd to a mount point' $cr/a 'bind $r/a $r/mp; cd $r/mp'
+expect_pwd 'cd below a mount point' $cr/a/sub 'bind $r/a $r/mp; cd $r/mp/sub'
+expect_pwd 'cd relative from a mount point' $cr/a/sub 'bind $r/a $r/mp; cd $r/mp; cd sub'
+expect_pwd 'cd relative to a mount point' $cr/a 'bind $r/a $r/mp; cd $r; cd mp'
+expect_pwd 'cd finds a name in the second union member' $cr/c/onlyc 'bind $r/a $r/mp; bind -a $r/c $r/mp; cd $r/mp/onlyc'
+expect_pwd 'cd relative inside a union' $cr/c/onlyc 'bind $r/a $r/mp; bind -a $r/c $r/mp; cd $r/mp; cd onlyc'
+expect_pwd 'cd .. is lexical inside the namespace' $cr/a 'bind $r/a $r/mp; bind -a $r/c $r/mp; cd $r/mp/onlyc; cd ..'
+expect_pwd 'cd through a bind under a bind' $cr/c 'bind $r/a $r/mp; bind $r/c $r/mp/sub; cd $r/mp/sub'
+expect_pwd 'bind source is looked up in the namespace' $cr/a/sub 'bind $r/a $r/mp; bind $r/mp/sub $r/b; cd $r/b'
+expect_pwd 'cd via $cdpath' $cr/a 'bind $r/a $r/mp; cdpath = $r; cd mp'
+expect_pwd 'cd after unmount' $cr/mp 'bind $r/a $r/mp; unmount $r/mp; cd $r/mp'
+expect_pwd 'cd relative after the union grows' $cr/c/onlyc 'bind $r/a $r/mp; cd $r/mp; bind -a $r/c $r/mp; cd onlyc'
+expect_pwd 'cd relative after the dot is unmounted' $cr/a/sub 'bind $r/a $r/mp; cd $r/mp; unmount $r/mp; cd sub'
+expect_pwd 'cd after rfork N' $cr/mp 'bind $r/a $r/mp; rfork N; cd $r/mp'
+# with no binds, cd is the kernel's: .. after a symlink is physical
+expect_pwd 'cd without binds is unchanged' $cr/a 'cd $r/link/..'
+
+x = `{@{ bind $r/a $r/mp; cd $r/mp/nonexistent } >[2]/dev/null; echo $status}
+expect_eq 'cd to a missing name fails' $^x 1
+
+# expect_run description expected cmds...: output of cmds in a subshell
+fn expect_run {
+	x = `{@{ eval $3 } >[2=1]}
+	expect_eq $1 $^x $2
+}
+
+expect_run 'bind -b puts a directory first in $path' bin1 'bind -b $r/bin1 $r/bin2; path = $r/bin2 prog'
+expect_run 'bind -b keeps the original directory' only2 'bind -b $r/bin1 $r/bin2; path = $r/bin2 only2'
+expect_run 'bind -a searches the original first' bin2 'bind -a $r/bin1 $r/bin2; path = $r/bin2 prog'
+expect_run 'bind -a falls back to the new directory' only1 'bind -a $r/bin1 $r/bin2; path = $r/bin2 only1'
+expect_run 'plain bind hides the original' 'rc: cannot find `only2''' 'bind $r/bin1 $r/bin2; path = $r/bin2 only2'
+expect_run 'absolute command through a mount point' bin1 'bind $r/bin1 $r/mp; $r/mp/prog'
+expect_run 'relative command in a union' only1 'bind -a $r/bin1 $r/bin2; cd $r/bin2; ./only1'
+expect_run 'a file bound onto a file' bin1 'bind $r/bin1/prog $r/bin2/prog; path = $r/bin2 prog'
+expect_run 'whatis shows the file found' $cr/bin1/prog 'bind -b $r/bin1 $r/bin2; path = $r/bin2 whatis prog'
+expect_run 'commands after unmount' bin2 'bind $r/bin1 $r/bin2; unmount $r/bin2; path = $r/bin2 prog'
+expect_run 'subshells inherit the namespace' $cr/a 'bind $r/a $r/mp; @{ cd $r/mp; pwd -P }'
+
+echo ''
+
+# ---- cpu ----
 
 echo '--- cpu ---'
-if (~ $dist_test_remote ()) {
-	echo 'SKIP: cpu tests (set $dist_test_remote to enable)'
-}
-if not {
-	cpu -h $dist_test_remote echo hello
-	if (~ $status 0) {
-		pass 'cpu remote echo'
-	}
-	if not {
-		fail 'cpu remote echo'
-	}
-}
 
-# cpu no host
 cpu >[2]/dev/null
-if (~ $status 0) {
-	fail 'cpu no host should fail'
-}
-if not {
-	pass 'cpu no host fails correctly'
-}
+expect_fail 'cpu no host fails'
 
-# cpu no command
 cpu -h localhost >[2]/dev/null
-if (~ $status 0) {
-	fail 'cpu no cmd should fail'
+expect_fail 'cpu no cmd fails'
+
+cpu -z >[2]/dev/null
+expect_fail 'cpu unknown flag fails'
+
+# a stand-in ssh that runs the remote command with the local /bin/sh,
+# to check that every word reaches the remote shell intact
+cat >$tmp/bin/ssh <<'EOF'
+#!/bin/sh
+for a; do last=$a; done
+exec /bin/sh -c "$last"
+EOF
+chmod +x $tmp/bin/ssh
+expect_eq 'cpu quotes words for the remote shell' `` '' {
+	path = ($tmp/bin $path) cpu -h fakehost printf '%s|' 'a;b' 'it''s' '$HOME' 'x y' '*' plain
+} 'a;b|it''s|$HOME|x y|*|plain|'
+x = `{
+	path = ($tmp/bin $path) cpu -h fakehost sh -c 'exit 3'
+	echo $status
 }
-if not {
-	pass 'cpu no cmd fails correctly'
+expect_eq 'cpu returns the remote status' $^x 3
+
+if (~ $dist_test_remote ()) {
+	echo 'SKIP: remote cpu tests (set $dist_test_remote to enable)'
+} else {
+	x = `{cpu -h $dist_test_remote echo hello}
+	expect_eq 'cpu remote echo' $^x hello
 }
 
 echo ''
 
-# ---- import tests (skipped unless $dist_test_remote is set) ----
+# ---- import ----
 
 echo '--- import ---'
-if (~ $dist_test_remote ()) {
-	echo 'SKIP: import tests (set $dist_test_remote to enable)'
-}
-if not {
-	import $dist_test_remote /tmp /tmp/rc-dist-test/import
-	if (~ $status 0) {
-		pass 'import remote'
-		unmount /tmp/rc-dist-test/import
-	}
-	if not {
-		fail 'import remote'
-	}
-}
 
-# import no args
 import >[2]/dev/null
-if (~ $status 0) {
-	fail 'import no args should fail'
-}
-if not {
-	pass 'import no args fails correctly'
+expect_fail 'import no args fails'
+
+import a b c d >[2]/dev/null
+expect_fail 'import too many args fails'
+
+if (~ $dist_test_remote ()) {
+	echo 'SKIP: remote import tests (set $dist_test_remote to enable)'
+} else {
+	import $dist_test_remote /tmp $tmp/import
+	expect_ok 'import remote'
+	unmount $tmp/import
+	expect_ok 'unmount import'
 }
 
 echo ''
 
-# ---- mount tests (skipped - requires root or special setup) ----
+# ---- mount ----
 
 echo '--- mount ---'
-echo 'SKIP: mount tests (requires root or FUSE setup)'
+echo 'SKIP: real mounts (need root or FUSE)'
 
-# mount no args
 mount >[2]/dev/null
-if (~ $status 0) {
-	fail 'mount no args should fail'
-}
-if not {
-	pass 'mount no args fails correctly'
-}
+expect_fail 'mount no args fails'
+
+mount a b c >[2]/dev/null
+expect_fail 'mount too many args fails'
+
+mount -s >[2]/dev/null
+expect_fail 'mount -s without argument fails'
 
 echo ''
 
 # ---- cleanup ----
 
-rm -rf /tmp/rc-dist-test
-rm -rf /tmp/rc-srv
+rm -rf $tmp
 
-echo ''
 echo '=== Test Suite Complete ==='
 if (~ $failed 1) {
 	echo 'RESULT: some tests FAILED'
 	exit 1
-}
-if not {
-	echo 'RESULT: all tests PASSED'
+} else {
+	echo 'RESULT: all' $npass 'tests PASSED'
 }

@@ -100,8 +100,19 @@ extern char *which(char *name, bool verbose) {
 		}
 #endif
 	}
-	if (isabsolute(name)) /* absolute pathname? */
+	if (isabsolute(name)) { /* absolute pathname? */
+#if RC_DIST
+		char *file = ns_resolve(name);	/* through the shell's namespace */
+		if (file != name) {
+			if (rc_access(file, FALSE, &st))
+				return file;
+			if (verbose)
+				uerror(name);
+			return NULL;
+		}
+#endif
 		return rc_access(name, verbose, &st) ? name : NULL;
+	}
 	len = strlen(name);
 	for (path = varlookup("path"); path != NULL; path = path->n) {
 		size_t need = strlen(path->w) + len + 2; /* one for null terminator, one for the '/' */
@@ -117,6 +128,16 @@ extern char *which(char *name, bool verbose) {
 				strcat(test, "/");
 			strcat(test, name);
 		}
+#if RC_DIST
+		{
+			char *file = ns_resolve(test);
+			if (file != test) {
+				if (rc_access(file, FALSE, &st))
+					return file;
+				continue;
+			}
+		}
+#endif
 		if (rc_access(test, FALSE, &st))
 			return test;
 	}
