@@ -69,6 +69,8 @@ struct Bind {
 	char *to;		/* mount point */
 	int mode;		/* BIND_BEFORE, BIND_AFTER, BIND_REPLACE */
 	int kind;		/* BK_BIND, BK_FUSE, BK_MOUNT */
+	dev_t dev;		/* identity of the mount point directory, */
+	ino_t ino;		/* matched while walking a path */
 	Bind *n;		/* next entry in hash chain */
 };
 
@@ -87,9 +89,11 @@ extern void b_srv(char **);
 extern void b_rfork(char **);
 extern void b_addns(char **);
 
-/* namespace query */
-extern char *ns_resolve(char *path);
-extern Bind *ns_lookup(char *mountpoint);
-extern int ns_count(void);
+/*
+   Path resolution through the bind table, used by cd and by command
+   lookup (which). Both are the identity when there are no binds.
+*/
+extern char *ns_resolve(char *path);	/* the file a path names */
+extern int ns_chdir(char *path);	/* chdir(2) through the namespace */
 
 #endif /* DIST_H */

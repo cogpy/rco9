@@ -19,8 +19,12 @@
  *
  * The bind table is the shell's own namespace: it is inherited by
  * subshells, and `ns -r` prints it as a script that rebuilds it.
- * It is not consulted by the kernel, so external programs still see
- * the Unix file tree; mount and import make real (FUSE/kernel) mounts.
+ * rc resolves names through it for cd and for finding commands (and
+ * bind/mount/unmount evaluate their own arguments in it), walking
+ * unions as Plan 9 does; see Path Resolution below. The kernel does
+ * not see it, so the arguments of external programs (ls /n/x) still
+ * name the Unix file tree; mount and import make real (FUSE/kernel)
+ * mounts, which everything sees.
  *
  * Remember that rc runs a builtin in a subshell when it has a
  * redirection, so `bind a b >[2]/dev/null` changes nothing.
@@ -57,7 +61,24 @@
 
 static Bind *bindtab[BIND_MAX];
 static int nbinds = 0;
+static int nactive = 0;	/* BK_BIND entries: resolution is on */
 static bool nomnt = FALSE;	/* rfork m: no further mounts */
+
+/*
+   The logical current directory: the name cd was given, so relative
+   paths keep walking unions (and .. is lexical, as in Plan 9). Valid
+   only while "." is still the directory cd went to.
+*/
+static char *nsdot = NULL;
+static dev_t dotdev;
+static ino_t dotino;
+
+static void ns_checkdot(void);
+
+/* the mount points by identity, for the walk; rebuilt after changes */
+static Bind **mpts = NULL;
+static int nmpts = 0, mptscap = 0;
+static bool mptsdirty = TRUE;
 
 /* ========== Internal Helpers ========== */
 
@@ -188,9 +209,27 @@ static Bind *find_bind(const char *to) {
 }
 
 static void free_bind(Bind *b) {
+	mptsdirty = TRUE;
+	if (b->kind == BK_BIND)
+		nactive--;
 	efree(b->from);
 	efree(b->to);
 	efree(b);
+}
+
+/* record the identity of the directory at mount point to (it changes
+   when something is mounted there) on every entry of its union */
+static void restat(const char *to) {
+	struct stat st;
+	bool ok = stat(to, &st) == 0;
+	Bind *e;
+
+	mptsdirty = TRUE;
+	for (e = bindtab[pathhash(to)]; e != NULL; e = e->n)
+		if (streq(e->to, (char *)to)) {
+			e->dev = ok ? st.st_dev : 0;
+			e->ino = ok ? st.st_ino : 0;
+		}
 }
 
 /* add a bind entry; from and to are copied */
@@ -232,6 +271,10 @@ static Bind *add_bind(const char *from, const char *to, int mode, int kind) {
 		bindtab[h] = b;
 	}
 	nbinds++;
+	if (kind == BK_BIND)
+		nactive++;
+	restat(to);
+	ns_checkdot();
 	return b;
 }
 
@@ -261,7 +304,275 @@ static int remove_bind(const char *to, const char *from, const char *cfrom) {
 			pp = &(*pp)->n;
 		}
 	}
+	ns_checkdot();
 	return found;
+}
+
+/* ========== Path Resolution ========== */
+
+/*
+   Plan 9 resolves a name by walking it from the root one element at
+   a time; at each directory that is a mount point, the next element
+   is looked up in each member of the union in turn. Mount points are
+   recognised by identity (device and inode), so a mount point is
+   found however it is spelled. A union is its -b members, then the
+   original directory unless a plain bind replaced it, then its -a
+   members. With no binds, none of this runs.
+*/
+
+/* dir/name[0..len), nalloc'd */
+static char *ns_join(char *dir, char *name, size_t len) {
+	size_t dl = strlen(dir);
+	char *r;
+
+	if (dl == 1 && *dir == '/')
+		dl = 0;
+	r = nalloc(dl + len + 2);
+	memcpy(r, dir, dl);
+	r[dl] = '/';
+	memcpy(r + dl + 1, name, len);
+	r[dl + 1 + len] = '\0';
+	return r;
+}
+
+/* remove . and .. lexically from an absolute path (Plan 9's cleanname) */
+static char *ns_clean(char *path) {
+	char *out = nalloc(strlen(path) + 2), *o = out, *s = path, *e;
+	size_t len;
+
+	*o = '\0';
+	while (*s != '\0') {
+		while (*s == '/')
+			s++;
+		for (e = s; *e != '\0' && *e != '/'; e++)
+			;
+		len = e - s;
+		if (len == 0 || (len == 1 && *s == '.'))
+			;
+		else if (len == 2 && s[0] == '.' && s[1] == '.') {
+			while (o > out && *--o != '/')
+				;
+			*o = '\0';
+		} else {
+			*o++ = '/';
+			memcpy(o, s, len);
+			o += len;
+			*o = '\0';
+		}
+		s = e;
+	}
+	if (o == out) {
+		*o++ = '/';
+		*o = '\0';
+	}
+	return out;
+}
+
+/* the logical current directory, else the physical one; NULL if unknown */
+static char *ns_getdot(void) {
+	struct stat st;
+	size_t n;
+	char *b;
+
+	if (nsdot != NULL && stat(".", &st) == 0 && st.st_dev == dotdev && st.st_ino == dotino)
+		return nsdot;
+	for (n = 256; n <= 65536; n *= 2) {
+		b = nalloc(n);
+		if (getcwd(b, n) != NULL)
+			return b;
+		if (errno != ERANGE)
+			break;
+	}
+	return NULL;
+}
+
+/* absolute, clean logical form of path; NULL if it cannot be made absolute */
+static char *ns_abs(char *path) {
+	char *dot;
+
+	if (*path != '/') {
+		if ((dot = ns_getdot()) == NULL)
+			return NULL;
+		path = nprint("%s/%s", dot, path);
+	}
+	return ns_clean(path);
+}
+
+/* the mount point whose directory has this identity, or NULL */
+static Bind *ns_mountpoint(struct stat *st) {
+	int i;
+	Bind *b;
+
+	if (mptsdirty) {
+		nmpts = 0;
+		for (i = 0; i < BIND_MAX; i++)
+			for (b = bindtab[i]; b != NULL; b = b->n) {
+				if (b->ino == 0)
+					continue;
+				if (nmpts == mptscap)
+					mpts = erealloc(mpts, (mptscap = mptscap ? 2 * mptscap : 16) * sizeof *mpts);
+				mpts[nmpts++] = b;
+			}
+		mptsdirty = FALSE;
+	}
+	for (i = 0; i < nmpts; i++)
+		if (mpts[i]->ino == st->st_ino && mpts[i]->dev == st->st_dev)
+			return mpts[i];
+	return NULL;
+}
+
+/* the directories of the union at mount point to, in search order */
+static char **ns_members(char *to, int *np) {
+	unsigned int h = pathhash(to);
+	bool orig = TRUE;
+	int n = 1, k = 0;
+	Bind *e;
+	char **v;
+
+	for (e = bindtab[h]; e != NULL; e = e->n)
+		if (streq(e->to, to)) {
+			n++;
+			if (!(e->mode & (BIND_BEFORE | BIND_AFTER)))
+				orig = FALSE;	/* replaced: the original is hidden */
+		}
+	v = nalloc(n * sizeof *v);
+	for (e = bindtab[h]; e != NULL; e = e->n) {
+		if (!streq(e->to, to))
+			continue;
+		if (orig && !(e->mode & BIND_BEFORE)) {
+			v[k++] = to;
+			orig = FALSE;
+		}
+		/* a kernel mount is seen at the mount point itself */
+		v[k++] = e->kind == BK_BIND ? e->from : e->to;
+	}
+	if (orig)
+		v[k++] = to;
+	*np = k;
+	return v;
+}
+
+/* where to look below directory node (stat st): its union, or itself */
+static char **ns_below(char *node, struct stat *st, int *np) {
+	Bind *m = ns_mountpoint(st);
+	char **v;
+
+	if (m != NULL)
+		return ns_members(m->to, np);
+	v = nalloc(sizeof *v);
+	v[0] = node;
+	*np = 1;
+	return v;
+}
+
+/*
+   Walk an absolute clean path; returns the physical name of the file
+   it reaches (a mount point itself, not what is mounted there). A
+   name not found in any member of a union is named in the first.
+*/
+static char *ns_walk(char *path) {
+	char *node = "/", *s, *e, *p, **cand;
+	struct stat st;
+	int nc, i;
+
+	if (stat(node, &st) < 0)
+		return path;
+	for (s = path; *s == '/'; s++)
+		;
+	while (*s != '\0') {
+		for (e = s; *e != '\0' && *e != '/'; e++)
+			;
+		cand = ns_below(node, &st, &nc);
+		for (p = NULL, i = 0; i < nc && p == NULL; i++) {
+			p = ns_join(cand[i], s, e - s);
+			if (stat(p, &st) != 0)
+				p = NULL;
+		}
+		if (p == NULL)
+			return ns_join(cand[0], s, strlen(s));
+		node = p;
+		for (s = e; *s == '/'; s++)
+			;
+	}
+	return node;
+}
+
+/* what is reached at node: the first member of a union mounted there
+   (that is a directory, if wantdir), else node */
+static char *ns_down(char *node, bool wantdir) {
+	struct stat st;
+	char **cand;
+	int nc, i;
+
+	if (stat(node, &st) < 0)
+		return node;
+	cand = ns_below(node, &st, &nc);
+	for (i = 0; i < nc; i++)
+		if (stat(cand[i], &st) == 0 && (!wantdir || S_ISDIR(st.st_mode)))
+			return cand[i];
+	return cand[0];
+}
+
+/* the physical name of a mount point given by name (for bind, mount) */
+static char *ns_node(char *path) {
+	char *abs;
+
+	if (nactive == 0 || (abs = ns_abs(path)) == NULL)
+		return path;
+	return ns_walk(abs);
+}
+
+/* drop the logical dot if the namespace no longer leads there */
+static void ns_checkdot(void) {
+	struct stat st;
+	char *node, **cand;
+	int nc, i;
+
+	if (nsdot == NULL)
+		return;
+	if (nactive > 0) {
+		node = ns_walk(nsdot);
+		if (stat(node, &st) == 0) {
+			cand = ns_below(node, &st, &nc);
+			for (i = 0; i < nc; i++)
+				if (stat(cand[i], &st) == 0 &&
+				    st.st_dev == dotdev && st.st_ino == dotino)
+					return;
+		}
+	}
+	efree(nsdot);
+	nsdot = NULL;
+}
+
+/* the file path names in the shell's namespace (nalloc'd, or path) */
+extern char *ns_resolve(char *path) {
+	char *abs;
+
+	if (path == NULL || nactive == 0 || (abs = ns_abs(path)) == NULL)
+		return path;
+	return ns_down(ns_walk(abs), FALSE);
+}
+
+/* chdir through the namespace; remembers the name for relative paths */
+extern int ns_chdir(char *path) {
+	struct stat st;
+	char *abs;
+
+	if (nactive == 0 || (abs = ns_abs(path)) == NULL) {
+		efree(nsdot);
+		nsdot = NULL;
+		return chdir(path);
+	}
+	if (chdir(ns_down(ns_walk(abs), TRUE)) < 0)
+		return -1;
+	efree(nsdot);
+	nsdot = NULL;
+	if (stat(".", &st) == 0) {
+		nsdot = ecpy(abs);
+		dotdev = st.st_dev;
+		dotino = st.st_ino;
+	}
+	return 0;
 }
 
 /*
@@ -371,12 +682,15 @@ static char *shquote(char *s) {
    -c  create the mount point if it doesn't exist
    (default is replace)
 
-   The entry goes in the shell's bind table; $ns_bind_last records it.
+   Both names are evaluated in the current namespace. The entry goes in
+   the shell's bind table; $ns_bind_last records it. From then on cd and
+   command lookup see from at to: cd /n/x, /n/x/prog, or prog found
+   through a $path directory that is (or is under) a mount point.
 */
 
 extern void b_bind(char **av) {
 	int mode = BIND_REPLACE;
-	char *from, *to;
+	char *from, *to, *rfrom, *rto;
 	char *cfrom, *cto;
 	struct stat st;
 
@@ -407,22 +721,22 @@ extern void b_bind(char **av) {
 	from = av[0];
 	to = av[1];
 
-	/* source must exist */
-	if (stat(from, &st) != 0) {
+	/* source must exist; it is looked up in the current namespace */
+	if (stat(rfrom = ns_resolve(from), &st) != 0) {
 		fprint(2, RC "bind: %s: %s\n", from, strerror(errno));
 		set(FALSE);
 		return;
 	}
 
 	/* mount point must exist (a file can be bound onto a file) */
-	if (ensuredir(to, mode) != 0 && stat(to, &st) != 0) {
+	if (ensuredir(rto = ns_node(to), mode) != 0 && stat(rto, &st) != 0) {
 		fprint(2, RC "bind: %s: %s\n", to, strerror(errno));
 		set(FALSE);
 		return;
 	}
 
-	cfrom = cleanpath(from);
-	cto = cleanpath(to);
+	cfrom = cleanpath(rfrom);
+	cto = cleanpath(rto);
 	add_bind(cfrom, cto, mode, BK_BIND);
 
 	varassign("ns_bind_last", word(nprint("%s %s", cfrom, cto), NULL), FALSE);
@@ -488,7 +802,7 @@ extern void b_mount(char **av) {
 		return;
 	}
 	addr = av[0];
-	mountpoint = av[1];
+	mountpoint = ns_node(av[1]);
 
 	if (ensuredir(mountpoint, mode | BIND_CREATE) != 0) {
 		fprint(2, RC "mount: cannot create %s: %s\n", mountpoint, strerror(errno));
@@ -577,9 +891,9 @@ extern void b_unmount(char **av) {
 		mp = av[0];
 	}
 
-	cmp = cleanpath(mp);
+	cmp = cleanpath(ns_node(mp));
 	if (from != NULL)
-		cfrom = cleanpath(from);
+		cfrom = cleanpath(ns_resolve(from));
 
 	/* what kind of entries are we about to drop? */
 	h = pathhash(cmp);
@@ -594,7 +908,7 @@ extern void b_unmount(char **av) {
 
 	if (matched == 0) {
 		/* not ours: maybe a mount made outside the shell */
-		if (from != NULL || !sysunmount(mp, BK_BIND, TRUE)) {
+		if (from != NULL || !sysunmount(cmp, BK_BIND, TRUE)) {
 			fprint(2, RC "unmount: %s: not mounted\n", mp);
 			set(FALSE);
 			goto done;
@@ -606,6 +920,10 @@ extern void b_unmount(char **av) {
 			goto done;
 		}
 		remove_bind(cmp, from, cfrom);
+		if (kind != BK_BIND) {
+			restat(cmp);	/* what is left of the union */
+			ns_checkdot();
+		}
 	}
 
 	if (dashex)
@@ -907,7 +1225,7 @@ extern void b_import(char **av) {
 	}
 	host = av[0];
 	path = av[1];
-	mp = (av[2] != NULL) ? av[2] : path;
+	mp = ns_node((av[2] != NULL) ? av[2] : path);
 
 	if (ensuredir(mp, mode | BIND_CREATE) != 0) {
 		fprint(2, RC "import: cannot create %s: %s\n", mp, strerror(errno));
@@ -1405,42 +1723,12 @@ extern void b_addns(char **av) {
 	b_bind(args);
 }
 
-/* ========== Namespace Resolution ========== */
-
-/*
-   Resolve a path through the bind table: the first entry of the union
-   at that mount point, or the path itself. Not yet used by rc's own
-   path lookup.
-*/
-
-extern char *ns_resolve(char *path) {
-	char *clean;
-	Bind *b;
-
-	if (path == NULL)
-		return NULL;
-	clean = cleanpath(path);
-	b = find_bind(clean);
-	efree(clean);
-	return b != NULL ? b->from : path;
-}
-
-extern Bind *ns_lookup(char *mountpoint) {
-	char *clean = cleanpath(mountpoint);
-	Bind *b = find_bind(clean);
-	efree(clean);
-	return b;
-}
-
-extern int ns_count(void) {
-	return nbinds;
-}
-
 /* ========== Init/Cleanup ========== */
 
 extern void dist_init(void) {
 	memzero(bindtab, sizeof(bindtab));
 	nbinds = 0;
+	nactive = 0;
 }
 
 extern void dist_cleanup(void) {
@@ -1455,6 +1743,8 @@ extern void dist_cleanup(void) {
 		bindtab[i] = NULL;
 	}
 	nbinds = 0;
+	nactive = 0;
+	ns_checkdot();
 }
 
 #endif /* RC_DIST */

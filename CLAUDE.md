@@ -66,7 +66,7 @@ Input → Lexer (lex.c) → Parser (parse.y) → Tree (tree.c)
 | `walk.c` | Parse tree traversal and command dispatch |
 | `exec.c` / `execve.c` | Process execution (fork/exec) |
 | `builtins.c` | Built-in commands (cd, echo, eval, exit, etc.) |
-| `dist.c` | Plan 9-style builtins: bind, mount, unmount, ns, cpu, import, srv, rfork, addns (`RC_DIST`) |
+| `dist.c` | Plan 9-style builtins: bind, mount, unmount, ns, cpu, import, srv, rfork, addns (`RC_DIST`); the shell namespace that `cd` (builtins.c) and `which()` (which.c) resolve paths through |
 | `fn.c` | Shell function storage and execution |
 | `hash.c` | Hash table for variable/function lookup |
 | `var.c` | Variable assignment and management |

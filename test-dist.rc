@@ -389,6 +389,70 @@ expect_fail 'addns too many args fails'
 
 echo ''
 
+# ---- resolution: cd and commands walk the namespace ----
+
+echo '--- resolution ---'
+
+r = $tmp/r
+cr = $ctmp/r
+mkdir -p $r/a/sub $r/b $r/c/onlyc $r/mp $r/bin1 $r/bin2
+for (b in bin1 bin2) {
+	echo '#!/bin/sh
+echo '^$b >$r/$b/prog
+}
+echo '#!/bin/sh
+echo only1' >$r/bin1/only1
+echo '#!/bin/sh
+echo only2' >$r/bin2/only2
+chmod +x $r/bin1/* $r/bin2/*
+ln -s $r/a/sub $r/link
+
+# expect_pwd description cmds...: run in a subshell, compare pwd -P
+fn expect_pwd {
+	x = `{@{ eval $3; pwd -P }}
+	expect_eq $1 $^x $2
+}
+
+expect_pwd 'cd to a mount point' $cr/a 'bind $r/a $r/mp; cd $r/mp'
+expect_pwd 'cd below a mount point' $cr/a/sub 'bind $r/a $r/mp; cd $r/mp/sub'
+expect_pwd 'cd relative from a mount point' $cr/a/sub 'bind $r/a $r/mp; cd $r/mp; cd sub'
+expect_pwd 'cd relative to a mount point' $cr/a 'bind $r/a $r/mp; cd $r; cd mp'
+expect_pwd 'cd finds a name in the second union member' $cr/c/onlyc 'bind $r/a $r/mp; bind -a $r/c $r/mp; cd $r/mp/onlyc'
+expect_pwd 'cd relative inside a union' $cr/c/onlyc 'bind $r/a $r/mp; bind -a $r/c $r/mp; cd $r/mp; cd onlyc'
+expect_pwd 'cd .. is lexical inside the namespace' $cr/a 'bind $r/a $r/mp; bind -a $r/c $r/mp; cd $r/mp/onlyc; cd ..'
+expect_pwd 'cd through a bind under a bind' $cr/c 'bind $r/a $r/mp; bind $r/c $r/mp/sub; cd $r/mp/sub'
+expect_pwd 'bind source is looked up in the namespace' $cr/a/sub 'bind $r/a $r/mp; bind $r/mp/sub $r/b; cd $r/b'
+expect_pwd 'cd via $cdpath' $cr/a 'bind $r/a $r/mp; cdpath = $r; cd mp'
+expect_pwd 'cd after unmount' $cr/mp 'bind $r/a $r/mp; unmount $r/mp; cd $r/mp'
+expect_pwd 'cd relative after the union grows' $cr/c/onlyc 'bind $r/a $r/mp; cd $r/mp; bind -a $r/c $r/mp; cd onlyc'
+expect_pwd 'cd relative after the dot is unmounted' $cr/a/sub 'bind $r/a $r/mp; cd $r/mp; unmount $r/mp; cd sub'
+expect_pwd 'cd after rfork N' $cr/mp 'bind $r/a $r/mp; rfork N; cd $r/mp'
+# with no binds, cd is the kernel's: .. after a symlink is physical
+expect_pwd 'cd without binds is unchanged' $cr/a 'cd $r/link/..'
+
+x = `{@{ bind $r/a $r/mp; cd $r/mp/nonexistent } >[2]/dev/null; echo $status}
+expect_eq 'cd to a missing name fails' $^x 1
+
+# expect_run description expected cmds...: output of cmds in a subshell
+fn expect_run {
+	x = `{@{ eval $3 } >[2=1]}
+	expect_eq $1 $^x $2
+}
+
+expect_run 'bind -b puts a directory first in $path' bin1 'bind -b $r/bin1 $r/bin2; path = $r/bin2 prog'
+expect_run 'bind -b keeps the original directory' only2 'bind -b $r/bin1 $r/bin2; path = $r/bin2 only2'
+expect_run 'bind -a searches the original first' bin2 'bind -a $r/bin1 $r/bin2; path = $r/bin2 prog'
+expect_run 'bind -a falls back to the new directory' only1 'bind -a $r/bin1 $r/bin2; path = $r/bin2 only1'
+expect_run 'plain bind hides the original' 'rc: cannot find `only2''' 'bind $r/bin1 $r/bin2; path = $r/bin2 only2'
+expect_run 'absolute command through a mount point' bin1 'bind $r/bin1 $r/mp; $r/mp/prog'
+expect_run 'relative command in a union' only1 'bind -a $r/bin1 $r/bin2; cd $r/bin2; ./only1'
+expect_run 'a file bound onto a file' bin1 'bind $r/bin1/prog $r/bin2/prog; path = $r/bin2 prog'
+expect_run 'whatis shows the file found' $cr/bin1/prog 'bind -b $r/bin1 $r/bin2; path = $r/bin2 whatis prog'
+expect_run 'commands after unmount' bin2 'bind $r/bin1 $r/bin2; unmount $r/bin2; path = $r/bin2 prog'
+expect_run 'subshells inherit the namespace' $cr/a 'bind $r/a $r/mp; @{ cd $r/mp; pwd -P }'
+
+echo ''
+
 # ---- cpu ----
 
 echo '--- cpu ---'
