@@ -352,6 +352,16 @@ extern void closefds() {
 		}
 }
 
+/* is fd being read by the input stack? (so rfork F must not close it) */
+
+extern bool input_hasfd(int fd) {
+	Input *i;
+	for (i = istack; i != itop; --i)
+		if ((i->t == iFd || i->t == iEdit) && i->fd == fd)
+			return TRUE;
+	return FALSE;
+}
+
 /* print (or set) prompt(2) */
 
 extern void nextline() {

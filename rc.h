@@ -112,11 +112,13 @@ struct Rq {
 struct rc_Function {
 	Node *def;
 	char *extdef;
+	bool hidden;	/* not exported to children (see env_hide) */
 };
 
 struct Variable {
 	List *def;
 	char *extdef;
+	bool hidden;	/* not exported to children (see env_hide) */
 	Variable *n;
 };
 
@@ -244,6 +246,7 @@ extern Node *fnlookup(char *);
 extern Variable *get_var_place(char *, bool);
 extern bool varassign_string(char *);
 extern char **makeenv(void);
+extern void env_hide(char **);
 extern char *fnlookup_string(char *);
 extern char *varlookup_string(char *);
 extern void alias(char *, List *, bool);

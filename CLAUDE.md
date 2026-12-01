@@ -26,14 +26,16 @@ Platform-specific settings are in `config.h` (copied from `config.def.h` on firs
 ## Testing
 
 ```sh
-make check              # run all tests (trip + history)
+make check              # run all tests (trip + history + dist)
 make trip               # run shell regression tests (trip.rc)
 make testhist           # run history command tests (test-history/)
+make testdist           # run Plan 9 distributed command tests (test-dist.rc)
 make run-test-bestline  # run bestline editor unit tests (requires bestline lib)
 ```
 
 - `trip.rc` is the main test suite. It runs as `./rc -p <trip.rc`.
 - `test-history/` contains 12 history command test cases.
+- `test-dist.rc` tests the Plan 9-style builtins (bind, ns, srv, rfork, ...); remote cpu/import tests run only if `$dist_test_remote` names an ssh host.
 - CI runs on Ubuntu and macOS via GitHub Actions (`.github/workflows/ci.yml`).
 
 ## Architecture
@@ -64,6 +66,7 @@ Input → Lexer (lex.c) → Parser (parse.y) → Tree (tree.c)
 | `walk.c` | Parse tree traversal and command dispatch |
 | `exec.c` / `execve.c` | Process execution (fork/exec) |
 | `builtins.c` | Built-in commands (cd, echo, eval, exit, etc.) |
+| `dist.c` | Plan 9-style builtins: bind, mount, unmount, ns, cpu, import, srv, rfork, addns (`RC_DIST`) |
 | `fn.c` | Shell function storage and execution |
 | `hash.c` | Hash table for variable/function lookup |
 | `var.c` | Variable assignment and management |

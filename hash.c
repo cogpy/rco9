@@ -129,6 +129,7 @@ extern rc_Function *get_fn_place(char *s) {
 		fp[h].p = enew(rc_Function);
 	} else
 		free_fn(fp[h].p);
+	((rc_Function *)fp[h].p)->hidden = FALSE;
 	return fp[h].p;
 }
 
@@ -145,16 +146,19 @@ extern Variable *get_var_place(char *s, bool stack) {
 		vp[h].name = ecpy(s);
 		vp[h].p = enew(Variable);
 		((Variable *)vp[h].p)->n = NULL;
+		((Variable *)vp[h].p)->hidden = FALSE;
 		return vp[h].p;
 	} else {
 		if (stack) {	/* increase the stack by 1 */
 			new = enew(Variable);
 			new->n = vp[h].p;
+			new->hidden = FALSE;
 			return vp[h].p = new;
 		} else {	/* trample the top of the stack */
 			new = vp[h].p;
 			efree(new->extdef);
 			listfree(new->def);
+			new->hidden = FALSE;
 			return new;
 		}
 	}
@@ -290,6 +294,8 @@ extern char **makeenv() {
 	for (i = 0; i < vsize; i++) {
 		if (vp[i].name == NULL || vp[i].name == dead || !var_exportable(vp[i].name))
 			continue;
+		if (((Variable *)vp[i].p)->hidden)
+			continue;
 		v = varlookup_string(vp[i].name);
 		if (v != NULL)
 			env[ep++] = v;
@@ -297,11 +303,39 @@ extern char **makeenv() {
 	for (i = 0; i < fsize; i++) {
 		if (fp[i].name == NULL || fp[i].name == dead || !fn_exportable(fp[i].name))
 			continue;
+		if (((rc_Function *)fp[i].p)->hidden)
+			continue;
 		env[ep++] = fnlookup_string(fp[i].name);
 	}
 	env[ep] = NULL;
 	qsort(env, (size_t) ep, sizeof(char *), starstrcmp);
 	return env;
+}
+
+/*
+   Plan 9 rfork E: give children an empty environment. The shell keeps
+   its own variables and functions; they are just not exported until
+   they are assigned again. Names in keep (NULL-terminated, may be NULL)
+   stay exported. Unparseable inherited entries ("bozo" env) are dropped.
+*/
+
+extern void env_hide(char **keep) {
+	int i;
+	char **k;
+	for (i = 0; i < vsize; i++) {
+		if (vp[i].name == NULL || vp[i].name == dead)
+			continue;
+		for (k = keep; k != NULL && *k != NULL; k++)
+			if (streq(*k, vp[i].name))
+				break;
+		if (k == NULL || *k == NULL)
+			((Variable *)vp[i].p)->hidden = TRUE;
+	}
+	for (i = 0; i < fsize; i++)
+		if (fp[i].name != NULL && fp[i].name != dead)
+			((rc_Function *)fp[i].p)->hidden = TRUE;
+	bozosize = 0;
+	env_dirty = TRUE;
 }
 
 extern void whatare_all_vars(bool showfn, bool showvar) {

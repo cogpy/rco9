@@ -8,6 +8,7 @@
    BIND_BEFORE  - new directory appears before old (union mount, priority)
    BIND_AFTER   - new directory appears after old (union mount, fallback)
    BIND_REPLACE - new directory replaces old (default)
+   BIND_CREATE  - create the mount point if it does not exist
 */
 enum {
 	BIND_REPLACE = 0,
@@ -17,16 +18,28 @@ enum {
 };
 
 /*
-   Plan 9 rfork flags (adapted for Unix):
-   RFNAMEG  - new namespace group (mount namespace via unshare)
-   RFCNAMEG - copy namespace group
-   RFENVG   - new environment group (clear env)
-   RFCENVG  - copy environment group (already default on Unix)
-   RFNOTEG  - new process group (setpgid)
-   RFFDG    - new fd group (close all fds)
-   RFCFDG   - copy fd group (already default on Unix fork)
-   RFPROC   - create new process (fork)
-   RFNOWAIT - detach child (double fork)
+   What backs a namespace entry; decides how unmount tears it down.
+   BK_BIND  - shell bind table only, nothing to undo in the kernel
+   BK_FUSE  - FUSE mount (sshfs, 9pfuse): fusermount -u / umount
+   BK_MOUNT - kernel mount via mount(8): umount
+*/
+enum {
+	BK_BIND  = 0,
+	BK_FUSE  = 1,
+	BK_MOUNT = 2
+};
+
+/*
+   Plan 9 rfork flags, as letters for rc's rfork builtin (see fork(2)).
+   Lower case gives a private copy, upper case a clean slate:
+   n RFNAMEG   private copy of the namespace
+   N RFCNAMEG  clean namespace
+   e RFENVG    private copy of the environment
+   E RFCENVG   clean environment
+   s RFNOTEG   new note (process) group
+   f RFFDG     private copy of the fd table
+   F RFCFDG    clean fd table
+   m RFNOMNT   no further mounts
 */
 enum {
 	RFNAMEG  = (1 << 0),
@@ -36,17 +49,17 @@ enum {
 	RFNOTEG  = (1 << 4),
 	RFFDG    = (1 << 5),
 	RFCFDG   = (1 << 6),
-	RFPROC   = (1 << 7),
-	RFNOWAIT = (1 << 8)
+	RFNOMNT  = (1 << 7)
 };
 
-/* maximum bind table entries */
+/* bind table hash buckets */
 #define BIND_MAX 256
 
-/* maximum service entries */
-#define SRV_MAX 64
-
-/* default service directory */
+/*
+   Default service directory prefix; the uid is appended
+   (/tmp/rc-srv.1000) so users cannot interfere with each other.
+   Set $srvdir to use another directory.
+*/
 #define SRV_DIR "/tmp/rc-srv"
 
 /* Namespace bind table entry */
@@ -55,15 +68,8 @@ struct Bind {
 	char *from;		/* source path */
 	char *to;		/* mount point */
 	int mode;		/* BIND_BEFORE, BIND_AFTER, BIND_REPLACE */
-	Bind *n;		/* next entry (for union directories) */
-};
-
-/* Service registry entry */
-typedef struct Srv Srv;
-struct Srv {
-	char *name;		/* service name */
-	char *path;		/* path to FIFO or socket */
-	pid_t pid;		/* owning process (0 if none) */
+	int kind;		/* BK_BIND, BK_FUSE, BK_MOUNT */
+	Bind *n;		/* next entry in hash chain */
 };
 
 /* dist.c prototypes */
