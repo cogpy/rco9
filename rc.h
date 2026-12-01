@@ -47,9 +47,16 @@ typedef enum ecodes {
 	eError, eBreak, eReturn, eVarstack, eArena, eFifo, eFd, eContinue
 } ecodes;
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+/* C23 (the default of GCC 15): bool, true and false are keywords */
+#include <stdbool.h>
+#define FALSE false
+#define TRUE true
+#else
 typedef enum bool {
 	FALSE, TRUE
 } bool;
+#endif
 
 typedef enum redirtype {
 	rFrom, rCreate, rAppend, rHeredoc, rHerestring
