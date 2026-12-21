@@ -13,7 +13,7 @@
    the rc source distribution.)
 */
 
-extern void doredirs() {
+extern void doredirs(void) {
 	List *fname;
 	int fd, p[2];
 	Rq *r;

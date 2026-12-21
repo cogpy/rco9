@@ -5,7 +5,7 @@
 **rc** (version 1.7.4) is a Unix reimplementation of the Plan 9 shell, originally designed by Tom Duff at Bell Labs and reimplemented for Unix by Byron Rakitzis. It is a C-like shell with clean syntax, first-class list semantics, and fewer pitfalls than Bourne-compatible shells (particularly around filenames with spaces).
 
 **License:** zlib (BSD-style)
-**Language:** C (ANSI/C99), with Yacc/Bison for the parser grammar
+**Language:** C (C99 and later; builds warning-free as strict ISO C99, C11, C17 and C23 as well as the GNU modes), with Yacc/Bison for the parser grammar
 
 ## Build & Install
 
@@ -111,7 +111,8 @@ Input → Lexer (lex.c) → Parser (parse.y) → Tree (tree.c)
 - **Memory:** arena allocator (`nalloc`/`nnew`/`nfree`) for per-command allocations; `ealloc`/`erealloc`/`efree` for long-lived objects
 - **Error handling:** `rc_error()` with longjmp-based exception mechanism
 - **Key macros:** `WALK(x, y)` for tail-recursive tree traversal, `mk(...)` for parse tree construction
-- **Compiler flags:** `-Wall` is standard; builds must be clean of warnings
+- **Compiler flags:** `-Wall` is standard; builds must be clean of warnings. CI also builds with `-std=c11 -pedantic -Werror`
+- **Portability:** the Makefile defines `_DEFAULT_SOURCE` and `_DARWIN_C_SOURCE` so strict `-std=` modes still see POSIX/XSI/BSD interfaces; define parameterless functions as `f(void)`, never `f()`
 
 ## Core Data Types (defined in `rc.h`)
 

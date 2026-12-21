@@ -28,7 +28,7 @@ static char *dead = "";
 
 #define HASHSIZE 64 /* rc was debugged with HASHSIZE == 2; 64 is about right for normal use */
 
-extern void inithash() {
+extern void inithash(void) {
 	Htab *fpp, *vpp;
 	int i;
 	fp = ealloc(sizeof(Htab) * HASHSIZE);
@@ -280,7 +280,7 @@ static bool fn_exportable(char *s) {
 	return TRUE;
 }
 
-extern char **makeenv() {
+extern char **makeenv(void) {
 	int ep, i;
 	char *v;
 	if (!env_dirty)

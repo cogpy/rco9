@@ -956,7 +956,7 @@ static YYINT  *yylexemes = 0;
 #endif /* YYBTYACC */
 #line 181 "parse.y"
 
-void initparse() {
+void initparse(void) {
 	star = treecpy(mk(nVar, mk(nWord,"*", NULL, FALSE)), ealloc);
 	nolist = treecpy(mk(nVar, mk(nWord,"ifs", NULL, FALSE)), ealloc);
 }

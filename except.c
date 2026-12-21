@@ -103,7 +103,7 @@ extern void rc_raise(ecodes e) {
 	rc_exit(1); /* top of exception stack */
 }
 
-extern void clearflow() {
+extern void clearflow(void) {
 	Estack **e = &estack;
 	while (*e != NULL)
 		switch ((*e)->e) {
@@ -115,7 +115,7 @@ extern void clearflow() {
 		}
 }
 
-extern bool outstanding_cmdarg() {
+extern bool outstanding_cmdarg(void) {
 	return estack->e == eFifo || estack->e == eFd;
 }
 

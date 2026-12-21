@@ -193,7 +193,7 @@ static char compl_prefix(int index) {
  * We put the correct postion there first and prevent readline from overwriting
  * it by keeping *rl_completer_quote_characters* empty!
  */
-static char *compl_start() {
+static char *compl_start(void) {
 	int i, quoted = 0, start = 0;
 	for (i = 0; i < rl_point; i++) {
 		char c = rl_line_buffer[i];
@@ -274,9 +274,9 @@ void *edit_begin(int fd) {
 	rl_add_funmap_entry("rc-complete-command", rc_complete_command);
 	rl_add_funmap_entry("rc-complete-filename", rc_complete_filename);
 	rl_add_funmap_entry("rc-complete-variable", rc_complete_variable);
-	rl_bind_keyseq("\e!", rc_complete_command);
-	rl_bind_keyseq("\e/", rc_complete_filename);
-	rl_bind_keyseq("\e$", rc_complete_variable);
+	rl_bind_keyseq("\033!", rc_complete_command);
+	rl_bind_keyseq("\033/", rc_complete_filename);
+	rl_bind_keyseq("\033$", rc_complete_variable);
 
 	hist = varlookup("history");
 	if (hist != NULL)

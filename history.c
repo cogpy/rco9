@@ -51,7 +51,7 @@ void *erealloc(void *p, size_t n) {
 	return p;
 }
 
-static char *newstr() {
+static char *newstr(void) {
 	return ealloc((size_t)1024);
 }
 
