@@ -65,7 +65,7 @@ extern void *nalloc(size_t n) {
 
 #define MAXMEM 500000
 
-extern void nfree() {
+extern void nfree(void) {
 	size_t count;
 	Block *r;
 	if (ul == NULL)
@@ -96,7 +96,7 @@ extern void nfree() {
    calling routine to keep the old value of the block around.
 */
 
-extern Block *newblock() {
+extern Block *newblock(void) {
 	Block *old = ul;
 	ul = NULL;
 	return old;

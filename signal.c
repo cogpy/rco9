@@ -43,7 +43,7 @@ extern void catcher(int s) {
 #endif
 }
 
-extern void sigchk() {
+extern void sigchk(void) {
 	void (*h)(int);
 	int s, i;
 
@@ -79,7 +79,7 @@ extern void (*rc_signal(int s, void (*h)(int)))(int) {
 	return old;
 }
 
-extern void initsignal() {
+extern void initsignal(void) {
 	void (*h)(int);
 	int i;
 

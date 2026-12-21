@@ -7,9 +7,14 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
+        std: [default, c11]
+        include:
+          # strict ISO C11: no GNU extensions, every warning an error
+          - std: c11
+            cflags: -std=c11 -pedantic -Werror
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v4
-    - run: make
-    - run: make check
+    - run: make CFLAGS="${{ matrix.cflags }}"
+    - run: make CFLAGS="${{ matrix.cflags }}" check
     # run: run-test-bestline  (disabled, needs work)

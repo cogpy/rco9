@@ -97,7 +97,7 @@ extern bool quotep(char *s, bool dollar) {
 	return FALSE;
 }
 
-extern int yylex() {
+extern int yylex(void) {
 	static bool dollar = FALSE;
 	bool saw_meta = FALSE;
 	int c;
@@ -354,7 +354,7 @@ extern void scanerror(char *s) {
 	errset = prerror = TRUE;
 }
 
-extern void inityy() {
+extern void inityy(void) {
 	newline = FALSE;
 	w = NW;
 	hq = NULL;

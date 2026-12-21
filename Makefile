@@ -10,7 +10,10 @@ PREFIX = /usr/local
 MANPREFIX = $(PREFIX)/share/man
 
 _CFLAGS = -Wall $(CFLAGS)
-_CPPFLAGS = -I. -I$(srcdir) -I$(PREFIX)/include $(CPPFLAGS)
+# Ask for the full POSIX, XSI and BSD/GNU interface even under a strict
+# -std=c11 or c99; with the compilers' default GNU modes these are no-ops.
+_CPPFLAGS = -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE \
+	-I. -I$(srcdir) -I$(PREFIX)/include $(CPPFLAGS)
 _LDFLAGS = -L$(PREFIX)/lib $(LDFLAGS)
 
 BINS = history mksignal mkstatval tripping
